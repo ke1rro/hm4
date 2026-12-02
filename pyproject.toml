@@ -1,0 +1,67 @@
+[project]
+name = "hm4"
+version = "0.1.0"
+description = "Reproducible Ukrainian school math experiments with small language models"
+readme = "README.md"
+authors = [
+    { name = "Nikita Lenyk", email = "nikitalenyk2@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "accelerate>=1.16.0",
+    "datasets>=5.2.0",
+    "huggingface-hub>=2.5.0",
+    "jinja2>=3.1.6",
+    "kaggle>=2.2.5",
+    "numpy>=2.5.5",
+    "peft>=0.22.0",
+    "plotly>=7.2.0",
+    "polars>=2.2.0",
+    "python-decouple>=3.8",
+    "safetensors>=0.8.0",
+    "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "sentencepiece>=0.2.3",
+    "torch>=2.15.0",
+    "tqdm>=4.70.1",
+    "tokenizers>=0.22.0",
+    "transformers>=5.25.1",
+    "trl>=1.19.0",
+]
+
+[project.scripts]
+hm4-kaggle = "hm4.kaggle_cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "black[jupyter]>=26.10.1",
+    "flake8>=7.5.0",
+    "ipykernel>=7.4.0",
+    "ipywidgets>=8.1.7",
+    "isort>=9.0.2",
+    "jupyterlab>=4.6.6",
+    "kaleido>=1.5.2",
+    "mdformat>=0.7.22",
+    "mdformat-gfm>=0.4.0",
+    "nbconvert>=7.17.2",
+    "nbformat>=5.11.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ty>=1.0.0",
+]
+
+[tool.black]
+line-length = 100
+target-version = ["py314"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+skip_gitignore = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
