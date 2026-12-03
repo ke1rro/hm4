@@ -15,7 +15,9 @@ State on 2026-12-03. Read `AGENTS.md` first. Its rules override this file.
 | Hosted run            | `experiments/00_prompting_baselines/`, `scripts/build_kaggle_bundle.py` | Kernel version 4 completed, outputs verified                          |
 | Analysis              | `notebooks/02_prompting.ipynb`                                          | E01 and P01 to P03 for both models, executed with outputs             |
 
-No test inference has run. No Kaggle submission has been made.
+Frozen Gemma P02 test inference completed in `ke1rro/hm4-test-inference` version 2.
+The first Kaggle submission was made manually and is recorded in
+[`submissions/README.md`](../submissions/README.md).
 
 ## Restore local state
 
@@ -28,6 +30,8 @@ uv run hm4-kaggle competitions download -c ukrainian-school-math-slm-hw4-ucu-ai-
 # 01_eda.ipynb writes data/metadata/validation_split.json
 uv run hm4-kaggle kernels output ke1rro/hm4-prompting-baselines/4 \
     -p runs/kaggle/00_prompting_baselines/v4 --page-size 200
+uv run hm4-kaggle kernels output ke1rro/hm4-test-inference/2 \
+    -p runs/kaggle/01_test_inference/v2 --page-size 200
 uv run pytest
 ```
 
@@ -73,9 +77,8 @@ greedy decoding, 512 new tokens.
 1. Fix the OOM, rebuild and version `ke1rro/hm4-code`, update the bundle hash in the hosted
    notebook, and complete P04, P04r and T01 for both models. Few-shot is a required strategy.
 1. Add the T01 section and the new run root to `notebooks/02_prompting.ipynb`.
-1. Freeze the best prompting recipe on validation evidence, run test inference with the same
-   pipeline (`--partition test --submission-path submissions/<file>.csv`), validate and submit
-   only after the user authorizes submissions.
+1. Evaluate later candidates against the frozen validation baseline before selecting a new
+   test recipe. The first test pass and submission already have verified provenance.
 1. Then D01 teacher data on train rows only and F01 QLoRA SFT, as in `experiments/README.md`.
 
 ## Constraints that caused mistakes before
