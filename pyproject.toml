@@ -31,6 +31,7 @@ dependencies = [
 
 [project.scripts]
 hm4-kaggle = "hm4.kaggle_cli:main"
+hm4-predict = "hm4.pipeline:main"
 
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
@@ -62,6 +63,9 @@ target-version = ["py314"]
 profile = "black"
 line_length = 100
 skip_gitignore = true
+
+[tool.ty.analysis]
+allowed-unresolved-imports = ["kaggle_secrets"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

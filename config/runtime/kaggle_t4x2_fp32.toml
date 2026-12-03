@@ -1,0 +1,4 @@
+backend = "transformers"
+dtype = "float32"
+batch_size = 16
+device_map = "auto"

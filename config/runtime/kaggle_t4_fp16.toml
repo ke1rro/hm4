@@ -1,0 +1,4 @@
+backend = "transformers"
+dtype = "float16"
+batch_size = 16
+device_map = "cuda:0"
