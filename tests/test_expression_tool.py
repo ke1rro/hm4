@@ -39,6 +39,7 @@ def test_evaluate_expression_is_exact(expression: str, expected: Fraction) -> No
         ("gcd(2.5, 5)", "disallowed"),
         ("2 ** 100", "disallowed"),
         ("99999 ** 60", "too_large"),
+        ("0e-61", "too_large"),
         ("1+" * 200 + "1", "too_large"),
         ("1 / (2 - 2)", "division_by_zero"),
         ("1 +", "syntax"),

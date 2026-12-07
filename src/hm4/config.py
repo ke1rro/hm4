@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import TypeVar
 
 CONFIG_DIR = Path("config")
-EXAMPLE_SELECTIONS = ("same_skill", "random")
+EXAMPLE_SELECTIONS = ("same_skill", "random", "tfidf", "masked_tfidf")
 ANSWER_EXTRACTIONS = ("marker", "expression_tool")
 BACKENDS = ("transformers",)
 DTYPES = ("float16", "bfloat16", "float32")
@@ -40,7 +40,7 @@ class PromptConfig:
         name: Configuration name used in run IDs, such as `cot`.
         template: User message template.
         example_count: Number of few-shot examples per problem.
-        example_selection: `same_skill` or `random` selection from the example pool.
+        example_selection: Random or TF-IDF selection from the training example pool.
         example_template: Template for one example.
         answer_extraction: `marker` for the `Відповідь:` line, or `expression_tool` to also
             evaluate the `Вираз:` line exactly.
@@ -101,6 +101,10 @@ class RuntimeConfig:
         dtype: Torch dtype for model weights.
         batch_size: Prompts per generation batch.
         device_map: Accelerate device map passed to `from_pretrained`.
+        max_batch_tokens: Limit padded prompt and output positions across all samples.
+        oom_max_splits: Maximum number of batch halvings after a CUDA allocation failure.
+        checkpoint_batches: Whether to persist and restore completed generation batches.
+        quantization: Optional NF4 weight quantization with FP32 computation.
     """
 
     name: str
@@ -108,12 +112,24 @@ class RuntimeConfig:
     dtype: str
     batch_size: int
     device_map: str = "auto"
+    max_batch_tokens: int | None = None
+    oom_max_splits: int = 0
+    checkpoint_batches: bool = False
+    quantization: str | None = None
 
     def __post_init__(self) -> None:
         if self.backend not in BACKENDS:
             raise ValueError(f"Runtime {self.name!r} has unsupported {self.backend=}")
         if self.dtype not in DTYPES:
             raise ValueError(f"Runtime {self.name!r} has unsupported {self.dtype=}")
+        if self.batch_size < 1 or (self.max_batch_tokens is not None and self.max_batch_tokens < 1):
+            raise ValueError("Batch size and configured token budget must be positive")
+        if self.oom_max_splits < 0:
+            raise ValueError("OOM split depth cannot be negative")
+        if self.quantization is not None and (
+            self.quantization != "nf4" or self.dtype != "float32"
+        ):
+            raise ValueError("The supported quantized runtime is NF4 with float32 compute")
 
 
 ConfigT = TypeVar("ConfigT", ModelConfig, PromptConfig, GenerationConfig, RuntimeConfig)

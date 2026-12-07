@@ -1,3 +1,7 @@
+import json
+from functools import partial
+from pathlib import Path
+
 import polars as pl
 import pytest
 import torch
@@ -11,11 +15,13 @@ from transformers import (
     PreTrainedTokenizerBase,
     PreTrainedTokenizerFast,
 )
+from transformers.generation import GenerationMixin
 
 from hm4.config import GenerationConfig, ModelConfig, PromptConfig
 from hm4.inference import (
     build_generation_settings,
     collect_stop_token_ids,
+    generate_completion_batches,
     generate_completions,
     has_finite_logits,
     render_chat_prompts,
@@ -122,6 +128,88 @@ def test_has_finite_logits_on_padded_batch(
     """Run the finite-logit probe on prompts of different lengths."""
     model, tokenizer = tiny_model
     assert has_finite_logits(model, tokenizer, render_prompts(tokenizer, ["1", "1 + 2 + 3 + 4"]))
+
+
+def test_finite_probe_keeps_one_position_without_cache(
+    tiny_model: tuple[PreTrainedModel, PreTrainedTokenizerBase], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inspect only the next-token logits and allocate no generation cache."""
+    model, tokenizer = tiny_model
+    original = model.forward
+
+    def forward(**kwargs: object) -> object:
+        assert kwargs.get("logits_to_keep") == 1
+        assert kwargs.get("use_cache") is False
+        return original(**kwargs)
+
+    monkeypatch.setattr(model, "forward", forward)
+    assert has_finite_logits(model, tokenizer, render_prompts(tokenizer, ["1 + 2", "3 + 4"]))
+
+
+def test_sampled_batches_resume_and_split_on_oom(
+    tiny_model: tuple[PreTrainedModel, PreTrainedTokenizerBase],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Resume only unfinished logical batches and keep every sampled completion."""
+    model, tokenizer = tiny_model
+    prompts = render_prompts(tokenizer, ["1", "1 + 2 + 3 + 4", "1 + 2", "4 + 5"])
+    settings = build_generation_settings(
+        model, tokenizer, GenerationConfig("samples", 4, do_sample=True, num_samples=2)
+    )
+    assert isinstance(model, GenerationMixin)
+    original = model.generate
+    calls = []
+
+    def split_batch(**kwargs: object) -> torch.Tensor:
+        batch = kwargs["input_ids"]
+        assert isinstance(batch, torch.Tensor)
+        calls.append(tuple(batch.shape))
+        if batch.shape[0] > 1:
+            raise torch.cuda.OutOfMemoryError("Controlled test allocation failure")
+        return original(**kwargs)
+
+    monkeypatch.setattr(model, "generate", split_batch)
+    batches = partial(
+        generate_completion_batches,
+        model=model,
+        tokenizer=tokenizer,
+        prompts=prompts,
+        settings=settings,
+        batch_size=4,
+        max_batch_tokens=65,
+        oom_max_splits=1,
+        seed=2026,
+    )
+    uninterrupted = list(batches())
+    baseline_calls = calls.copy()
+    assert sorted(index for batch in uninterrupted for index in batch.indices) == [0, 1, 2, 3]
+    assert all(len(samples) == 2 for batch in uninterrupted for samples in batch.completions)
+    assert sum(batch.oom_splits for batch in uninterrupted) > 0
+
+    calls.clear()
+    iterator = batches(checkpoint_dir=tmp_path)
+    first = next(iterator)
+    iterator.close()
+    first_calls = len(calls)
+    calls.clear()
+    resumed = list(batches(checkpoint_dir=tmp_path))
+    assert resumed[0].is_resumed and resumed[0].completions == first.completions
+    assert [batch.completions for batch in uninterrupted] == [
+        batch.completions for batch in resumed
+    ]
+    assert calls == baseline_calls[first_calls:]
+
+    changed_prompts = [prompts[0].replace("1", "3"), *prompts[1:]]
+    with pytest.raises(ValueError, match="Checkpoint generation inputs differ"):
+        next(batches(prompts=changed_prompts, checkpoint_dir=tmp_path))
+
+    checkpoint = tmp_path / "batch_00000.json"
+    tampered = json.loads(checkpoint.read_text())
+    tampered["oom_splits"] += 1
+    checkpoint.write_text(json.dumps(tampered))
+    with pytest.raises(ValueError, match="checksum differs"):
+        next(batches(checkpoint_dir=tmp_path))
 
 
 def test_predict_problems_returns_one_row_per_completion(

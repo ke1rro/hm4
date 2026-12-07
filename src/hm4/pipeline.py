@@ -3,6 +3,8 @@ import hashlib
 import json
 import logging
 import platform
+import re
+import shutil
 import sys
 import time
 from collections import Counter
@@ -37,7 +39,7 @@ from hm4.data import (
 from hm4.expression_tool import resolve_tool_answer
 from hm4.inference import (
     build_generation_settings,
-    generate_completions,
+    generate_completion_batches,
     has_finite_logits,
     load_language_model,
     render_chat_prompts,
@@ -110,12 +112,19 @@ def predict_problems(
     generation_config: GenerationConfig,
     batch_size: int,
     seed: int,
+    *,
+    max_batch_tokens: int | None = None,
+    oom_max_splits: int = 0,
+    checkpoint_dir: Path | None = None,
 ) -> tuple[pl.DataFrame, dict]:
     """Solve problems with an allowed model and return every completion with run statistics.
 
     Only `id`, `skill`, `skill_title` and `statement` reach the prompt. Few-shot examples come
     from `example_pool`, and a problem is never its own example. A `ValueError` is raised for a
     model outside the competition allowlist and a `RuntimeError` for non-finite logits.
+
+    Render once, check next-token logits, then decode or restore each length-sorted batch.
+    Reassemble samples by original prompt position before extraction and scoring.
 
     Args:
         problems: Problems to solve.
@@ -127,6 +136,9 @@ def predict_problems(
         generation_config: Decoding settings.
         batch_size: Prompts per generation batch.
         seed: Seed for example selection and sampling.
+        max_batch_tokens: Limit padded prompt and output positions across samples.
+        oom_max_splits: Maximum number of batch halvings on CUDA OOM.
+        checkpoint_dir: Directory verified against the exact run identity for batch resume.
 
     Returns:
         A table with one row per completion and a statistics mapping for the run manifest.
@@ -139,15 +151,37 @@ def predict_problems(
         tokenizer,
         [build_messages(row, examples[row["id"]], prompt_config) for row in problem_rows],
     )
+    devices = range(torch.cuda.device_count())
+    for device in devices:
+        torch.cuda.reset_peak_memory_stats(device)
     if not has_finite_logits(model, tokenizer, prompts[:FINITE_CHECK_PROMPTS]):
         raise RuntimeError("The model produced non-finite logits on the first prompts")
+    probe_peak_gib = [
+        round(torch.cuda.max_memory_allocated(device) / 2**30, 2) for device in devices
+    ]
     torch.manual_seed(seed)
     settings = build_generation_settings(model, tokenizer, generation_config)
-    for device_index in range(torch.cuda.device_count()):
-        torch.cuda.reset_peak_memory_stats(device_index)
-    started = time.perf_counter()
-    completions = generate_completions(model, tokenizer, prompts, settings, batch_size)
-    elapsed_seconds = time.perf_counter() - started
+    for device in devices:
+        torch.cuda.reset_peak_memory_stats(device)
+    batches = list(
+        generate_completion_batches(
+            model,
+            tokenizer,
+            prompts,
+            settings,
+            batch_size,
+            max_batch_tokens=max_batch_tokens,
+            oom_max_splits=oom_max_splits,
+            seed=seed if checkpoint_dir is not None or oom_max_splits else None,
+            checkpoint_dir=checkpoint_dir,
+        )
+    )
+    completions = {
+        index: samples
+        for batch in batches
+        for index, samples in zip(batch.indices, batch.completions, strict=True)
+    }
+    elapsed_seconds = sum(batch.elapsed_seconds for batch in batches)
     predictions = pl.DataFrame(
         [
             {
@@ -160,8 +194,8 @@ def predict_problems(
                 "generated_tokens": completion.generated_tokens,
                 "is_truncated": completion.is_truncated,
             }
-            for row, prompt, problem_completions in zip(problem_rows, prompts, completions)
-            for sample_index, completion in enumerate(problem_completions)
+            for index, (row, prompt) in enumerate(zip(problem_rows, prompts, strict=True))
+            for sample_index, completion in enumerate(completions[index])
         ],
         schema_overrides={
             "raw_answer": pl.String,
@@ -181,9 +215,12 @@ def predict_problems(
         "truncated_completions": int(predictions["is_truncated"].sum()),
         "extraction_failures": predictions["prediction"].null_count(),
         "finite_logits": True,
+        "finite_probe_peak_gpu_memory_gib": probe_peak_gib,
+        "batches": len(batches),
+        "resumed_batches": sum(batch.is_resumed for batch in batches),
+        "oom_splits": sum(batch.oom_splits for batch in batches),
         "peak_gpu_memory_gib": [
-            round(torch.cuda.max_memory_allocated(device_index) / 2**30, 2)
-            for device_index in range(torch.cuda.device_count())
+            max(batch.peak_gpu_memory_gib[device] for batch in batches) for device in devices
         ],
         "effective_generation_settings": settings.to_diff_dict(),
     }
@@ -255,11 +292,44 @@ def describe_environment() -> dict[str, object]:
         "platform": platform.platform(),
         "packages": {package: version(package) for package in REPORTED_PACKAGES},
         "cuda_device": torch.cuda.get_device_name(0) if has_cuda else None,
+        "cuda_version": torch.version.cuda,
+        "cuda_device_count": torch.cuda.device_count(),
         "cuda_memory_gib": (
             round(torch.cuda.get_device_properties(0).total_memory / 2**30, 1) if has_cuda else None
         ),
         "hm4_source_sha256": compute_source_sha256(),
     }
+
+
+def _prepare_batch_checkpoint(run_dir: Path, identity: dict) -> Path:
+    directory = run_dir / ".batches"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "run_identity.json"
+    serialized = json.dumps(identity, sort_keys=True, ensure_ascii=False)
+    if path.exists():
+        if path.read_text(encoding="utf-8") != serialized:
+            raise ValueError(f"Batch checkpoint identity differs for {run_dir}")
+    else:
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(serialized, encoding="utf-8")
+        temporary.replace(path)
+    return directory
+
+
+def _fingerprint_adapter(model: ModelConfig) -> dict[str, str] | None:
+    if model.adapter_id is None:
+        return None
+    adapter = Path(model.adapter_id)
+    if adapter.is_dir():
+        names = ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")
+        return {
+            name: compute_file_sha256(adapter / name)
+            for name in names
+            if (adapter / name).is_file()
+        }
+    if model.adapter_revision is None or not re.fullmatch(r"[0-9a-f]{40}", model.adapter_revision):
+        raise ValueError("Checkpointing a Hub adapter requires its immutable commit SHA")
+    return None
 
 
 def write_run(run_dir: Path, predictions: pl.DataFrame, manifest: dict) -> None:
@@ -374,23 +444,13 @@ def solve_partition(
     if sample_size is not None:
         problems = select_problem_sample(problems, sample_size, seed)
     example_pool = load_partition("train", data_dir, split_path)
-    logger.info("Solving %d %s problems as %s", problems.height, partition, run_id)
-    predictions, statistics = predict_problems(
-        problems,
-        example_pool,
-        model,
-        tokenizer,
-        model_config,
-        prompt_config,
-        generation_config,
-        runtime_config.batch_size,
-        seed,
-    )
-    manifest = {
+    environment = describe_environment()
+    if runtime_config.quantization is not None:
+        environment["bitsandbytes"] = version("bitsandbytes")
+    identity = {
         "run_id": run_id,
         "partition": partition,
         "sample_size": sample_size,
-        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "seed": seed,
         "problem_ids_sha256": compute_ids_sha256(problems["id"].to_list()),
         "example_pool_ids_sha256": compute_ids_sha256(example_pool["id"].to_list()),
@@ -403,11 +463,40 @@ def solve_partition(
         "generation": asdict(generation_config),
         "runtime": asdict(runtime_config),
         "chat_template_sha256": hashlib.sha256(str(tokenizer.chat_template).encode()).hexdigest(),
+        "environment": environment,
+        "device_map_module_counts": dict(
+            Counter(
+                str(device) for device in (getattr(model, "hf_device_map", None) or {}).values()
+            )
+        ),
+    }
+    checkpoint = None
+    if runtime_config.checkpoint_batches:
+        identity["adapter_files"] = _fingerprint_adapter(model_config)
+        checkpoint = _prepare_batch_checkpoint(run_dir, identity)
+    logger.info("Solving %d %s problems as %s", problems.height, partition, run_id)
+    predictions, statistics = predict_problems(
+        problems,
+        example_pool,
+        model,
+        tokenizer,
+        model_config,
+        prompt_config,
+        generation_config,
+        runtime_config.batch_size,
+        seed,
+        max_batch_tokens=runtime_config.max_batch_tokens,
+        oom_max_splits=runtime_config.oom_max_splits,
+        checkpoint_dir=checkpoint,
+    )
+    manifest = identity | {
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "model_load_seconds": model_load_seconds,
         "statistics": statistics,
-        "environment": describe_environment(),
     }
     write_run(run_dir, predictions, manifest)
+    if checkpoint is not None:
+        shutil.rmtree(checkpoint)
     logger.info("Wrote %s with %d completions", run_dir, predictions.height)
     return run_dir
 

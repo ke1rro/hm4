@@ -131,7 +131,11 @@ def _evaluate_node(node: ast.expr, source: str) -> Fraction:
         return _check_size(Fraction(node.value))
     if isinstance(node, ast.Constant) and type(node.value) is float:
         segment = ast.get_source_segment(source, node) or repr(node.value)
-        return _check_size(Fraction(segment.replace("_", "")))
+        literal = segment.replace("_", "").lower()
+        _, separator, exponent = literal.partition("e")
+        if separator and abs(int(exponent)) > MAX_RESULT_DIGITS:
+            raise ExpressionError("too_large", "Scientific notation exponent is too large")
+        return _check_size(Fraction(literal))
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
         operand = _evaluate_node(node.operand, source)
         return operand if isinstance(node.op, ast.UAdd) else -operand

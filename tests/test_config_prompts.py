@@ -79,3 +79,30 @@ def test_build_messages_renders_examples_and_statement() -> None:
             ),
         }
     ]
+
+
+def test_masked_retrieval_prefers_structure_within_training_skill() -> None:
+    """Rank matching structures despite new numbers and exclude the query and other skills."""
+    pool = pl.DataFrame(
+        {
+            "id": ["a", "b", "c", "query"],
+            "skill": ["A", "A", "B", "A"],
+            "statement": [
+                "Оля купила 91 книжку",
+                "Оля продала 24 книжки",
+                "Оля купила 24 книжки",
+                "Оля купила 24 книжки",
+            ],
+            "answer": ["91", "24", "2", "3"],
+        }
+    )
+    problems = pool.filter(pl.col("id") == "query").drop("answer")
+    prompt = PromptConfig(
+        name="masked",
+        template="{examples}\n{statement}",
+        example_count=1,
+        example_selection="masked_tfidf",
+    )
+    selected = select_examples(problems, pool, prompt, seed=2026)
+    assert selected == {"query": [{"statement": "Оля купила 91 книжку", "answer": "91"}]}
+    assert selected == select_examples(problems, pool.reverse(), prompt, seed=2026)

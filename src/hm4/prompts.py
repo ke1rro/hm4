@@ -1,4 +1,5 @@
 import random
+import re
 
 import polars as pl
 
@@ -6,6 +7,50 @@ from hm4.config import PromptConfig
 
 PROBLEM_COLUMNS = ["id", "skill", "skill_title", "statement"]
 EXAMPLE_POOL_COLUMNS = ["id", "skill", "statement", "answer"]
+RETRIEVAL_NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)?(?:/\d+)?")
+
+
+def mask_retrieval_numbers(statement: str) -> str:
+    """Normalize number spans and whitespace for structural retrieval diagnostics.
+
+    Args:
+        statement: Text to normalize for similarity matching only.
+
+    Returns:
+        Case-folded text with number spans replaced by a shared placeholder.
+    """
+    return " ".join(RETRIEVAL_NUMBER_PATTERN.sub("<num>", statement).casefold().split())
+
+
+def _retrieve_examples(
+    problems: pl.DataFrame, pool: list[dict[str, str]], prompt_config: PromptConfig
+) -> dict[str, list[dict[str, str]]]:
+    from sklearn.feature_extraction.text import TfidfVectorizer
+
+    queries = problems.select("id", "skill", "statement").to_dicts()
+    if not pool:
+        return {query["id"]: [] for query in queries}
+    vectorizer = TfidfVectorizer(analyzer="char", ngram_range=(1, 5))
+    pool_text = [record["statement"] for record in pool]
+    query_text = [query["statement"] for query in queries]
+    if prompt_config.example_selection == "masked_tfidf":
+        pool_text = [mask_retrieval_numbers(text) for text in pool_text]
+        query_text = [mask_retrieval_numbers(text) for text in query_text]
+    train_vectors = vectorizer.fit_transform(pool_text)
+    similarities = (vectorizer.transform(query_text) @ train_vectors.T).toarray()
+    examples = {}
+    for query, scores in zip(queries, similarities, strict=True):
+        indices = (
+            index
+            for index, record in enumerate(pool)
+            if record["skill"] == query["skill"] and record["id"] != query["id"]
+        )
+        chosen = sorted(indices, key=lambda index: -scores[index])[: prompt_config.example_count]
+        examples[query["id"]] = [
+            {"statement": pool[index]["statement"], "answer": pool[index]["answer"]}
+            for index in chosen
+        ]
+    return examples
 
 
 def select_examples(
@@ -18,7 +63,7 @@ def select_examples(
     `id`, `skill`, `statement` and `answer` columns of the pool are used.
 
     Args:
-        problems: Problems to prompt, with `id` and `skill` columns.
+        problems: Problems to prompt, with `id`, `skill` and `statement` for retrieval.
         example_pool: Labeled rows allowed as examples, normally the training partition.
         prompt_config: Prompt strategy with the example count and selection rule.
         seed: Experiment seed.
@@ -29,6 +74,8 @@ def select_examples(
     if prompt_config.example_count == 0:
         return {problem_id: [] for problem_id in problems["id"]}
     pool_records = example_pool.select(EXAMPLE_POOL_COLUMNS).sort("id").to_dicts()
+    if prompt_config.example_selection in {"tfidf", "masked_tfidf"}:
+        return _retrieve_examples(problems, pool_records, prompt_config)
     examples = {}
     for problem in problems.select("id", "skill").iter_rows(named=True):
         candidates = [

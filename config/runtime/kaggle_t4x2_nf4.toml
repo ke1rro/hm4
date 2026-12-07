@@ -1,0 +1,8 @@
+backend = "transformers"
+dtype = "float32"
+batch_size = 16
+device_map = "auto"
+max_batch_tokens = 10240
+oom_max_splits = 4
+checkpoint_batches = true
+quantization = "nf4"
