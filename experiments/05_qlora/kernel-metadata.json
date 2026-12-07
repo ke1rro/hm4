@@ -1,0 +1,23 @@
+{
+  "id": "ke1rro/hm4-qlora",
+  "title": "hm4-qlora",
+  "code_file": "05_qlora.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [
+    "ke1rro/hm4-code",
+    "ke1rro/hm4-teacher-targets"
+  ],
+  "competition_sources": [
+    "ukrainian-school-math-slm-hw4-ucu-ai-2026"
+  ],
+  "kernel_sources": [
+    "ke1rro/hm4-prompting-baselines/4"
+  ],
+  "model_sources": []
+}

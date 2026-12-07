@@ -1,0 +1,20 @@
+prompt_modes = ["statement_only", "hint_conditioned"]
+seed = 2026
+
+[model]
+model_id = "Qwen/Qwen3-4B"
+revision = "1cfa9a7208912126459214e8b04321603b3df60c"
+
+[runtime]
+backend = "transformers"
+dtype = "float16"
+batch_size = 4
+device_map = "cuda:0"
+
+[generation]
+max_new_tokens = 256
+do_sample = true
+temperature = 0.7
+top_p = 0.8
+top_k = 20
+num_samples = 2

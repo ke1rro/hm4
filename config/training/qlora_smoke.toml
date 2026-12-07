@@ -1,0 +1,5 @@
+epochs = 1
+max_rows = 8
+micro_batch_size = 1
+gradient_accumulation_steps = 2
+validation_batch_size = 2
