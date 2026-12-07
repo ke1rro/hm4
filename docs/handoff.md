@@ -1,6 +1,6 @@
 # Handoff
 
-State on 2026-12-03. Read `AGENTS.md` first. Its rules override this file.
+State on 2026-12-07. Read `AGENTS.md` first. Its rules override this file.
 
 ## Done
 
@@ -74,12 +74,43 @@ greedy decoding, 512 new tokens.
 
 ## Next steps
 
-1. Fix the OOM, rebuild and version `ke1rro/hm4-code`, update the bundle hash in the hosted
-   notebook, and complete P04, P04r and T01 for both models. Few-shot is a required strategy.
-1. Add the T01 section and the new run root to `notebooks/02_prompting.ipynb`.
-1. Evaluate later candidates against the frozen validation baseline before selecting a new
-   test recipe. The first test pass and submission already have verified provenance.
-1. Then D01 teacher data on train rows only and F01 QLoRA SFT, as in `experiments/README.md`.
+1. The adaptive FP32 run in `ke1rro/hm4-code` v2 completed the Gemma tool and retrieval
+   comparisons and the MamayLM P04 validation. See
+   [retrieval results](../notebooks/04_retrieval_diagnostics.ipynb) and
+   [tool results](../notebooks/05_tool_assisted_validation.ipynb).
+1. The D01 teacher pilot `ke1rro/hm4-teacher/2` is verified. It produced all three target types
+   on 50 of 64 fixed training rows. Full two-mode generation projects to about 87 minutes.
+   Use its coverage to plan matched F01 QLoRA training. See
+   [teacher pilot results](../notebooks/06_teacher_pilot.ipynb).
+1. Full D01 `ke1rro/hm4-teacher/3` is verified. Gemma accepts all 897 matched rows across 25
+   skills at the 768-token limit. F01 smoke `ke1rro/hm4-qlora/4` passed the NF4 gate and
+   four optimizer updates. Its exported adapter checksum and 7/8 held-out training
+   answers are verified. Use this runtime for the full matched F01 comparison. See
+   [F01 smoke results](../notebooks/07_qlora.ipynb).
+1. Full Gemma reasoning F01 `ke1rro/hm4-qlora/9` completed two epochs on 897 training rows.
+   The selected epoch-2 adapter scored 344/382 and its export hash is verified. P04r scored
+   348/382 and P02 scored 338/382. See [F01 results](../notebooks/07_qlora.ipynb).
+   The public adapter, model card and validation metrics are available at
+   [Hugging Face revision 4408116](https://huggingface.co/ke1rro/hm4-gemma-qwen3-lora/tree/440811651d36ccab61b56386921519876139c64e).
+   An unauthenticated restore matched the verified epoch-2 weight hash.
+1. Private `ke1rro/hm4-test-inference/4` completed with the epoch-2 F01 adapter.
+   The archived outputs in `runs/kaggle/01_test_inference/v4` and the local CSV passed
+   SHA256 and submission schema checks. Generation took 135.1 minutes. All 3,561 rows
+   have canonical answers in sample order with zero fallbacks or truncated completions.
+   See [submission provenance](../submissions/README.md#gemma-f01-reasoning-epoch-2).
+1. The Gemma disagreement vote replay scored 362/382 using P04r, P01 and P02.
+   The replay needed P02 for 114 rows and improved on P04r by 14 exact answers.
+   `ke1rro/hm4-disagreement-vote/3` reproduced 362/382 on hosted validation and
+   completed test inference in the same session. The CSV passed independent
+   verification and Kaggle recorded submission `59453490`. See
+   [validation and timing](../notebooks/08_disagreement_vote.ipynb) and
+   [submission provenance](../submissions/README.md#gemma-disagreement-vote).
+1. The separate RL01 GRPO run `ke1rro/hm4-grpo/6` completed one epoch with rewards
+   on all 1,144 training IDs. The verified new adapter scored 370/382 on the fixed
+   split against 344/382 for F01. See [the paired comparison](../notebooks/09_grpo.ipynb).
+   `ke1rro/hm4-grpo-test-inference/3` restored that exact v6 checkpoint and exported all
+   3,561 rows in sample order. The CSV and manifest hashes are verified. Kaggle completed
+   submission `59482159`. See [submission provenance](../submissions/README.md#gemma-rl01-grpo).
 
 ## Constraints that caused mistakes before
 
